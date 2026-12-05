@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test:voice": "tsc --outDir .voice-test --rootDir . --module commonjs --target es2019 --strict --skipLibCheck --esModuleInterop tests/voice.test.ts && node .voice-test/tests/voice.test.js"
+    "test:voice": "tsc --outDir .voice-test --rootDir . --module commonjs --target es2019 --strict --skipLibCheck --esModuleInterop tests/voice.test.ts && node .voice-test/tests/voice.test.js",
+    "test:standings": "tsc --outDir .standings-test --rootDir . --module commonjs --target es2019 --strict --skipLibCheck --esModuleInterop tests/standings.test.ts && node .standings-test/tests/standings.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.0",

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { completeStandings, computeStandings } from '../lib/clubStandings';
 import {
   ClubMatch, ClubPhase, ClubStanding, fmtShortDate, fmtTime, loadPhaseContent,
 } from '../lib/clubDb';
@@ -168,33 +169,12 @@ function CalendrierTab({ matches, stats, cup = false }: { matches: ClubMatch[]; 
 // ---------------------------------------------------------------------------------------
 interface Row { s: ClubStanding; bp: number; bc: number; last: string[]; logo: string | null }
 
-function computeStandings(matches: ClubMatch[], ourEngagement: string | null): ClubStanding[] {
-  const t = new Map<string, ClubStanding>();
-  const get = (id: string, nom: string | null) => {
-    let r = t.get(id);
-    if (!r) { r = { id, engagement_id: id, engagement_nom: nom, position: null, points: 0, matches_joues: 0, gagnes: 0, perdus: 0, is_us: id === ourEngagement }; t.set(id, r); }
-    return r;
-  };
-  const diff = new Map<string, number>();
-  for (const m of matches) {
-    if (m.status !== 'joue' || m.team1_score == null || m.team2_score == null || !m.team1_engagement_id || !m.team2_engagement_id) continue;
-    const a = get(m.team1_engagement_id, m.team1_name), b = get(m.team2_engagement_id, m.team2_name);
-    a.matches_joues = (a.matches_joues ?? 0) + 1; b.matches_joues = (b.matches_joues ?? 0) + 1;
-    diff.set(a.engagement_id, (diff.get(a.engagement_id) ?? 0) + m.team1_score - m.team2_score);
-    diff.set(b.engagement_id, (diff.get(b.engagement_id) ?? 0) + m.team2_score - m.team1_score);
-    if (m.team1_score === m.team2_score) { a.points = (a.points ?? 0) + 1; b.points = (b.points ?? 0) + 1; continue; }
-    const [w, l] = m.team1_score > m.team2_score ? [a, b] : [b, a];
-    w.gagnes = (w.gagnes ?? 0) + 1; w.points = (w.points ?? 0) + 2; // victoire 2 pts
-    l.perdus = (l.perdus ?? 0) + 1; l.points = (l.points ?? 0) + 1; // défaite 1 pt
-  }
-  const rows = Array.from(t.values()).sort((x, y) => (y.points ?? 0) - (x.points ?? 0) || (diff.get(y.engagement_id) ?? 0) - (diff.get(x.engagement_id) ?? 0));
-  rows.forEach((r, i) => { r.position = i + 1; });
-  return rows;
-}
-
 function ClassementTab({ standings, matches, ourEngagement }: { standings: ClubStanding[]; matches: ClubMatch[]; ourEngagement: string | null }) {
   const official = standings.length > 0;
-  const list = official ? standings : computeStandings(matches, ourEngagement);
+  // Les pages FFBB ne contiennent que les 5 premières lignes du classement officiel : les équipes suivantes sont ajoutées, calculées.
+  const { rows: list, estimatedIds } = official
+    ? completeStandings(standings, matches, ourEngagement)
+    : { rows: computeStandings(matches, ourEngagement), estimatedIds: new Set<string>() };
   const played = matches.filter((m) => m.status === 'joue' && m.team1_score != null && m.team2_score != null);
   const rows: Row[] = list.slice().sort((a, b) => (a.position ?? 999) - (b.position ?? 999)).map((s) => {
     const mine = played.filter((m) => m.team1_engagement_id === s.engagement_id || m.team2_engagement_id === s.engagement_id)
@@ -232,7 +212,7 @@ function ClassementTab({ standings, matches, ourEngagement }: { standings: ClubS
               return (
                 <tr key={s.engagement_id} className={`border-b border-slate-800/60 last:border-0 ${s.is_us ? 'bg-amber-500/10 font-bold text-amber-300' : 'text-slate-200'}`}>
                   <td className="px-3 py-2">{s.position ?? '—'}</td>
-                  <td className="px-3 py-2"><div className="flex items-center gap-2 whitespace-normal"><Crest asset={logo} name={s.engagement_nom} /><span>{s.engagement_nom ?? 'Équipe inconnue'}</span></div></td>
+                  <td className="px-3 py-2"><div className="flex items-center gap-2 whitespace-normal"><Crest asset={logo} name={s.engagement_nom} /><span>{s.engagement_nom ?? 'Équipe inconnue'}{estimatedIds.has(s.engagement_id) ? ' *' : ''}</span></div></td>
                   <td className="px-2 py-2 text-right font-black">{s.points ?? '—'}</td>
                   <td className="px-2 py-2 text-right text-slate-400">{s.matches_joues ?? '—'}</td>
                   <td className="px-2 py-2 text-right">{hasDraws ? `${s.gagnes ?? '—'}-${(s.matches_joues ?? 0) - (s.gagnes ?? 0) - (s.perdus ?? 0)}-${s.perdus ?? '—'}` : `${s.gagnes ?? '—'}-${s.perdus ?? '—'}`}</td>
@@ -252,6 +232,7 @@ function ClassementTab({ standings, matches, ourEngagement }: { standings: ClubS
           </tbody>
         </table>
       </div>
+      {estimatedIds.size > 0 && <p className="text-[11px] text-slate-500">* Les données FFBB ne contiennent que les 5 premières places du classement officiel : {estimatedIds.size > 1 ? 'ces équipes sont ajoutées' : 'cette équipe est ajoutée'} à la suite, avec des chiffres calculés à partir des résultats (victoire 2 pts, défaite 1 pt).</p>}
     </div>
   );
 }
