@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { completeStandings, computeStandings } from '../lib/clubStandings';
+import { completeStandings, computeStandings, describeRules, PointsRules, rulesFor } from '../lib/clubStandings';
 import {
   ClubMatch, ClubPhase, ClubStanding, fmtShortDate, fmtTime, loadPhaseContent,
 } from '../lib/clubDb';
@@ -169,12 +169,12 @@ function CalendrierTab({ matches, stats, cup = false }: { matches: ClubMatch[]; 
 // ---------------------------------------------------------------------------------------
 interface Row { s: ClubStanding; bp: number; bc: number; last: string[]; logo: string | null }
 
-function ClassementTab({ standings, matches, ourEngagement }: { standings: ClubStanding[]; matches: ClubMatch[]; ourEngagement: string | null }) {
+function ClassementTab({ standings, matches, ourEngagement, rules }: { standings: ClubStanding[]; matches: ClubMatch[]; ourEngagement: string | null; rules: PointsRules }) {
   const official = standings.length > 0;
   // Les pages FFBB ne contiennent que les 5 premières lignes du classement officiel : les équipes suivantes sont ajoutées, calculées.
   const { rows: list, estimatedIds } = official
-    ? completeStandings(standings, matches, ourEngagement)
-    : { rows: computeStandings(matches, ourEngagement), estimatedIds: new Set<string>() };
+    ? completeStandings(standings, matches, ourEngagement, rules)
+    : { rows: computeStandings(matches, ourEngagement, rules), estimatedIds: new Set<string>() };
   const played = matches.filter((m) => m.status === 'joue' && m.team1_score != null && m.team2_score != null);
   const rows: Row[] = list.slice().sort((a, b) => (a.position ?? 999) - (b.position ?? 999)).map((s) => {
     const mine = played.filter((m) => m.team1_engagement_id === s.engagement_id || m.team2_engagement_id === s.engagement_id)
@@ -194,7 +194,7 @@ function ClassementTab({ standings, matches, ourEngagement }: { standings: ClubS
   const hasDraws = list.some((c) => (c.matches_joues ?? 0) - (c.gagnes ?? 0) - (c.perdus ?? 0) > 0);
   return (
     <div className="space-y-2">
-      {!official && <p className="text-[11px] text-slate-500">Classement calculé à partir des résultats (victoire 2 pts, défaite 1 pt) : le classement officiel n&apos;était pas dans les données FFBB.</p>}
+      {!official && <p className="text-[11px] text-slate-500">Classement calculé à partir des résultats ({describeRules(rules)}) : le classement officiel n&apos;était pas dans les données FFBB.</p>}
       <div className="overflow-x-auto rounded-xl bg-slate-900/80 border border-slate-800">
         <table className="w-full min-w-[680px] whitespace-nowrap text-sm">
           <thead>
@@ -232,7 +232,7 @@ function ClassementTab({ standings, matches, ourEngagement }: { standings: ClubS
           </tbody>
         </table>
       </div>
-      {estimatedIds.size > 0 && <p className="text-[11px] text-slate-500">* Les données FFBB ne contiennent que les 5 premières places du classement officiel : {estimatedIds.size > 1 ? 'ces équipes sont ajoutées' : 'cette équipe est ajoutée'} à la suite, avec des chiffres calculés à partir des résultats (victoire 2 pts, défaite 1 pt).</p>}
+      {estimatedIds.size > 0 && <p className="text-[11px] text-slate-500">* Les données FFBB ne contiennent que les 5 premières places du classement officiel : {estimatedIds.size > 1 ? 'ces équipes sont ajoutées' : 'cette équipe est ajoutée'} à la suite, avec des chiffres calculés à partir des résultats ({describeRules(rules)}).</p>}
     </div>
   );
 }
@@ -304,7 +304,7 @@ export default function ClubCalendar({ phase }: { phase: ClubPhase }) {
       {!data && !error && <p className="py-6 text-center text-sm text-slate-400">Chargement…</p>}
       {data && (tab === 'calendrier'
         ? <CalendrierTab matches={data.matches} stats={statsHook} cup={!!phase.tours} />
-        : <ClassementTab standings={data.standings} matches={classMatches} ourEngagement={ourEng} />)}
+        : <ClassementTab standings={data.standings} matches={classMatches} ourEngagement={ourEng} rules={rulesFor(phase.competition_name, phase.competition_code, phase.our_team_name)} />)}
     </div>
   );
 }

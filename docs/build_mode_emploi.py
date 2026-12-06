@@ -336,7 +336,8 @@ def page_calendrier():
            f"Notre score est en {b('bleu')} pour une victoire, {b('vert')} pour un nul, {b('rouge')} pour une défaite ; les matchs à venir donnent l'heure et le lieu."),
          H2('Classement'),
          P(f"Place, équipe, points, matchs joués, victoires-défaites, points marqués (BP) et encaissés (BC), différence et {b('forme')} (5 derniers résultats). "
-           "Notre équipe est en doré. Sans classement officiel, il est calculé d'après les résultats (victoire 2 points, défaite 1) et une mention l'indique."),
+           "Notre équipe est en doré. La FFBB ne donne que les 5 premières places : les autres équipes sont calculées (*). "
+           "Barème : U9 et U11 victoire 3, nul 2, défaite 1 ; autres catégories 2 et 1."),
          H2("Les statistiques d'un match en PDF"),
          P(f"L'icône graphique télécharge le PDF des statistiques du match, {b('identique à celui de l’étape 9')} (vue « Match complet »). "
            "Le match que vous seriez en train de saisir n'est pas touché. Pas d'icône : aucune statistique saisie, match d'une autre équipe, ou pas de réseau.")]

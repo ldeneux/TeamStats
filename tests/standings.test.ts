@@ -1,7 +1,7 @@
 // tests/standings.test.ts — classement complété (équipes absentes des 5 premières lignes FFBB), sans navigateur ni réseau.
 // Lancer : npm run test:standings
 import assert from 'node:assert/strict';
-import { completeStandings, computeStandings } from '../lib/clubStandings';
+import { completeStandings, computeStandings, describeRules, RULES_MINI, RULES_STANDARD, rulesFor } from '../lib/clubStandings';
 import type { ClubMatch, ClubStanding } from '../lib/clubStandings';
 
 const NAMES: Record<string, string> = { A: 'ST GENIS', B: 'ASVEL', C: 'AL GERLAND', D: 'OUEST RHODANIEN', E: 'OLYMPIC SATHONAY', F: 'NORD LYONNAIS', G: 'SEPTIEME' };
@@ -57,5 +57,32 @@ assert.equal(none.rows.length, 0); assert.equal(none.estimatedIds.size, 0);
 const calc = computeStandings(matches, 'E');
 assert.equal(calc[0].engagement_id, 'A', 'A : 2 victoires, meilleure différence');
 assert.ok(calc.every((r, i) => r.position === i + 1));
+
+// ───── Barème par catégorie : U9 et U11 = 3/2/1 (avec nul) ; les autres = 2/1 (pas de nul)
+assert.equal(rulesFor('Départementale féminine U11'), RULES_MINI);
+assert.equal(rulesFor('Départementale masculine U9', 'DMU9-4'), RULES_MINI);
+assert.equal(rulesFor(null, 'DMU11-2'), RULES_MINI, 'repli sur le code de la compétition');
+for (const label of ['Départementale féminine U15', 'Départementale masculine U13', 'Départementale masculine U18', 'Régionale masculine 2', 'DMU13', 'DFU15-2', null, undefined, '']) {
+  assert.equal(rulesFor(label), RULES_STANDARD, `barème standard pour ${label}`);
+}
+assert.equal(rulesFor('DMU110'), RULES_STANDARD, 'U110 ne compte pas pour U11');
+assert.equal(describeRules(RULES_STANDARD), 'victoire 2 pts, défaite 1 pt');
+assert.equal(describeRules(RULES_MINI), 'victoire 3 pts, nul 2 pts, défaite 1 pt');
+
+// U11 : 3 pts la victoire, 2 pts le nul, 1 pt la défaite ; le total de points par match joué vaut 4 (3+1 ou 2+2)
+const mini: ClubMatch[] = [played('A', 'B', 40, 30), played('C', 'D', 25, 25), played('A', 'C', 31, 30), played('B', 'D', 20, 35), played('E', 'F', 50, 10)];
+const miniRows = computeStandings(mini, null, RULES_MINI);
+const pts = Object.fromEntries(miniRows.map((r) => [r.engagement_id, r.points]));
+assert.deepEqual(pts, { A: 6, B: 2, C: 3, D: 5, E: 3, F: 1 }, 'U11 : A 2 victoires = 6 ; C nul (2) + défaite (1) = 3 ; D nul (2) + victoire (3) = 5');
+assert.equal(miniRows.reduce((s, r) => s + (r.points ?? 0), 0), 4 * mini.length, '4 points distribués par match en U9/U11');
+const std = computeStandings(mini, null, RULES_STANDARD);
+assert.equal(std.reduce((s, r) => s + (r.points ?? 0), 0), 3 * 4 + 2 * 1, 'barème standard : 3 pts par match décidé (4 matchs), 2 pts pour le nul');
+
+// Équipe ajoutée (absente des 5 premières lignes) en U11 : barème 3/2/1 appliqué à sa ligne
+const officialMini = [row('A', 1, 9, 3, 3, 0), row('B', 2, 7, 3, 2, 1), row('C', 3, 5, 3, 1, 2), row('D', 4, 4, 3, 1, 2), row('E', 5, 3, 3, 0, 3)];
+const miniMatches = [played('A', 'F', 50, 20), played('B', 'F', 44, 40), played('F', 'C', 33, 33), played('F', 'D', 10, 20)];
+const addedMini = completeStandings(officialMini, miniMatches, null, RULES_MINI).rows[5];
+assert.equal(addedMini.engagement_id, 'F');
+assert.equal(addedMini.points, 5, 'F : 3 défaites (3 × 1 pt) + 1 nul (2 pts)');
 
 console.log('standings.test.ts : OK');
