@@ -226,7 +226,12 @@ export interface ReloadTarget {
   /** Rapprochement joueuse du PDF → identifiant en base (null = ligne sans lien : identifiant généré). */
   playerIds: Record<string, string | null>;
 }
-export interface ReloadRows { matchRow: Record<string, unknown>; eventRows: any[]; totalRows: any[]; periodRows: any[]; ourScore: number; oppScore: number; eventCount: number }
+/** Ligne stats_matches à écrire. */
+export interface MatchRowOut {
+  ffbb_match_id: string; match_date: string; team_home: string; team_away: string;
+  score_home: number; score_away: number; period_count: number; period_minutes: number; current_period: string; current_timer: number;
+}
+export interface ReloadRows { matchRow: MatchRowOut; eventRows: any[]; totalRows: any[]; periodRows: any[]; ourScore: number; oppScore: number; eventCount: number }
 
 const slug = (s: string) => plain(s).slice(0, 24) || 'x';
 
@@ -242,7 +247,7 @@ export function buildReloadRows(p: ParsedStatsPdf, t: ReloadTarget): ReloadRows 
   const periodMinutes = Math.max(1, Math.round(firstSecs / 5 / 60));
   const lastLabel = p.periodLabels[p.periodLabels.length - 1];
 
-  const matchRow = {
+  const matchRow: MatchRowOut = {
     ffbb_match_id: t.ffbbId,
     match_date: t.dateIso,
     team_home: t.homeName,
