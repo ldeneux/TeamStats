@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start",
     "test:voice": "tsc --outDir .voice-test --rootDir . --module commonjs --target es2019 --strict --skipLibCheck --esModuleInterop tests/voice.test.ts && node .voice-test/tests/voice.test.js",
-    "test:standings": "tsc --outDir .standings-test --rootDir . --module commonjs --target es2019 --strict --skipLibCheck --esModuleInterop tests/standings.test.ts && node .standings-test/tests/standings.test.js"
+    "test:standings": "tsc --outDir .standings-test --rootDir . --module commonjs --target es2019 --strict --skipLibCheck --esModuleInterop tests/standings.test.ts && node .standings-test/tests/standings.test.js",
+    "test:statspdf": "tsc --outDir .statspdf-test --rootDir . --module commonjs --target es2019 --strict --skipLibCheck --esModuleInterop --resolveJsonModule tests/statsPdfImport.test.ts && node .statspdf-test/tests/statsPdfImport.test.js",
+    "test:official": "tsc --outDir .official-test --rootDir . --module commonjs --target es2019 --strict --skipLibCheck --esModuleInterop tests/officialMatch.test.ts && node .official-test/tests/officialMatch.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.0",

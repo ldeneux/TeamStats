@@ -12,6 +12,8 @@ import { StatsPdfContext } from '../lib/statsPdfContext';
 import { isLockedDate, useLockedBefore } from '../lib/seasonLock';
 import { APP_VERSION } from '../lib/appVersion';
 import VoiceControl from '../components/VoiceControl';
+import StatsReload from '../components/StatsReload';
+import { pickOfficialMatch } from '../lib/officialMatch';
 import VoiceTutorial from '../components/VoiceTutorial';
 import { DemoMatch, TutLast, buildTutorial, makeDemo } from '../lib/voice/tutorial';
 
@@ -337,12 +339,11 @@ function computePlayerStats(gameEvents: GameEvent[], playingTime: PlayingTimeMap
     return { points, totalSecs, fouls, foulsDrawn, ftMade, ftAttempted, pts2Made, pts2Att, pts3Made, pts3Att, rebOff, rebDef, assists, steals, turnovers, blocks, blocksAgainst, evaluation };
   }
 
-// Écrit (ou réécrit entièrement) un match, ses événements et ses statistiques. Idempotent : on peut le relancer
-// après une coupure, il repart de zéro pour ce match. Renvoie l'identifiant du match en base et sa nouvelle version.
-// Voie normale : la fonction SQL save_match_stats (sql/stats_save_atomic.sql) fait tout en UNE transaction et refuse
-// d'écraser un enregistrement plus récent (SaveConflictError). Tant que ce script SQL n'est pas exécuté, on utilise
-// l'ancienne méthode (non atomique, sans contrôle de version).
-async function persistMatchSnapshot(snap: MatchSnapshot): Promise<{ matchId: string; version: number }> {
+// Écrit en base les lignes d'un match (match, événements, totaux, statistiques par période). Une seule transaction
+// (fonction SQL save_match_stats) avec contrôle de version ; repli sur l'ancienne méthode tant que le script SQL
+// n'est pas exécuté. Utilisé par l'enregistrement du match ET par le rechargement des statistiques depuis un PDF.
+async function writeMatchRows(a: { matchRow: any; eventRows: any[]; totalRows: any[]; periodRows: any[]; expectedVersion?: number | null; force?: boolean; savedByName?: string }): Promise<{ matchId: string; version: number }> {
+  const { matchRow, eventRows, totalRows, periodRows } = a;
   const check = (res: { error: any }, step: string) => {
     if (res.error) throw new Error(`${step} : ${res.error.message}`);
   };
@@ -360,6 +361,56 @@ async function persistMatchSnapshot(snap: MatchSnapshot): Promise<{ matchId: str
     }
     check(res, step);
   };
+
+  // ── Voie normale : une seule transaction, avec contrôle de version.
+  const { data: rpcData, error: rpcErr } = await supabase.rpc('save_match_stats', {
+    p_match: matchRow,
+    p_events: eventRows,
+    p_totals: totalRows,
+    p_periods: periodRows,
+    p_expected_version: a.expectedVersion ?? null,
+    p_force: !!a.force,
+    p_saved_by_name: a.savedByName || null
+  });
+  if (!rpcErr && rpcData) {
+    if (rpcData.conflict) {
+      throw new SaveConflictError({
+        version: Number(rpcData.version) || 0,
+        savedBy: String(rpcData.saved_by_name || ''),
+        savedAt: String(rpcData.saved_at || ''),
+        mine: !!rpcData.mine
+      });
+    }
+    return { matchId: String(rpcData.id), version: Number(rpcData.version) || 0 };
+  }
+  if (rpcErr && !isMissingRpc(rpcErr)) throw new Error(`save_match_stats : ${rpcErr.message}`);
+
+  // ── Repli : ancienne méthode (script SQL pas encore exécuté). Non atomique, sans contrôle de version.
+  const { data: savedMatch, error: matchErr } = await supabase
+    .from('stats_matches')
+    .upsert(matchRow, { onConflict: 'ffbb_match_id' })
+    .select()
+    .single();
+  if (matchErr || !savedMatch) throw new Error(`stats_matches : ${matchErr?.message || 'aucune ligne renvoyée'}`);
+  const matchId = savedMatch.id;
+  const withMatch = (rows: any[]) => rows.map(r => ({ match_id: matchId, ...r }));
+
+  check(await supabase.from('stats_match_events').delete().eq('match_id', matchId), 'stats_match_events (suppression)');
+  if (eventRows.length > 0) check(await supabase.from('stats_match_events').insert(withMatch(eventRows)), 'stats_match_events (événements)');
+  check(await supabase.from('stats_player_game_stats').delete().eq('match_id', matchId), 'stats_player_game_stats (suppression)');
+  if (totalRows.length > 0) await insertStatsRows('stats_player_game_stats', withMatch(totalRows), 'stats_player_game_stats (totaux)');
+  check(await supabase.from('stats_player_period_stats').delete().eq('match_id', matchId), 'stats_player_period_stats (suppression)');
+  if (periodRows.length > 0) await insertStatsRows('stats_player_period_stats', withMatch(periodRows), 'stats_player_period_stats (insertion)');
+  return { matchId, version: 0 };
+}
+
+
+// Écrit (ou réécrit entièrement) un match, ses événements et ses statistiques. Idempotent : on peut le relancer
+// après une coupure, il repart de zéro pour ce match. Renvoie l'identifiant du match en base et sa nouvelle version.
+// Voie normale : la fonction SQL save_match_stats (sql/stats_save_atomic.sql) fait tout en UNE transaction et refuse
+// d'écraser un enregistrement plus récent (SaveConflictError). Tant que ce script SQL n'est pas exécuté, on utilise
+// l'ancienne méthode (non atomique, sans contrôle de version).
+async function persistMatchSnapshot(snap: MatchSnapshot): Promise<{ matchId: string; version: number }> {
   const cappedTime = capPlayingTimes(snap.playingTime, snap.game.config);   // temps de jeu plafonné à 5 × la durée de la période
   const statsOf = (playerId: string, periodFilter: number | 'ALL') =>
     computePlayerStats(snap.game.events, cappedTime, playerId, periodFilter);
@@ -472,46 +523,7 @@ async function persistMatchSnapshot(snap: MatchSnapshot): Promise<{ matchId: str
     }
   });
 
-  // ── Voie normale : une seule transaction, avec contrôle de version.
-  const { data: rpcData, error: rpcErr } = await supabase.rpc('save_match_stats', {
-    p_match: matchRow,
-    p_events: eventRows,
-    p_totals: totalRows,
-    p_periods: periodRows,
-    p_expected_version: snap.expectedVersion ?? null,
-    p_force: !!snap.force,
-    p_saved_by_name: snap.savedByName || null
-  });
-  if (!rpcErr && rpcData) {
-    if (rpcData.conflict) {
-      throw new SaveConflictError({
-        version: Number(rpcData.version) || 0,
-        savedBy: String(rpcData.saved_by_name || ''),
-        savedAt: String(rpcData.saved_at || ''),
-        mine: !!rpcData.mine
-      });
-    }
-    return { matchId: String(rpcData.id), version: Number(rpcData.version) || 0 };
-  }
-  if (rpcErr && !isMissingRpc(rpcErr)) throw new Error(`save_match_stats : ${rpcErr.message}`);
-
-  // ── Repli : ancienne méthode (script SQL pas encore exécuté). Non atomique, sans contrôle de version.
-  const { data: savedMatch, error: matchErr } = await supabase
-    .from('stats_matches')
-    .upsert(matchRow, { onConflict: 'ffbb_match_id' })
-    .select()
-    .single();
-  if (matchErr || !savedMatch) throw new Error(`stats_matches : ${matchErr?.message || 'aucune ligne renvoyée'}`);
-  const matchId = savedMatch.id;
-  const withMatch = (rows: any[]) => rows.map(r => ({ match_id: matchId, ...r }));
-
-  check(await supabase.from('stats_match_events').delete().eq('match_id', matchId), 'stats_match_events (suppression)');
-  if (eventRows.length > 0) check(await supabase.from('stats_match_events').insert(withMatch(eventRows)), 'stats_match_events (événements)');
-  check(await supabase.from('stats_player_game_stats').delete().eq('match_id', matchId), 'stats_player_game_stats (suppression)');
-  if (totalRows.length > 0) await insertStatsRows('stats_player_game_stats', withMatch(totalRows), 'stats_player_game_stats (totaux)');
-  check(await supabase.from('stats_player_period_stats').delete().eq('match_id', matchId), 'stats_player_period_stats (suppression)');
-  if (periodRows.length > 0) await insertStatsRows('stats_player_period_stats', withMatch(periodRows), 'stats_player_period_stats (insertion)');
-  return { matchId, version: 0 };
+  return writeMatchRows({ matchRow, eventRows, totalRows, periodRows, expectedVersion: snap.expectedVersion, force: snap.force, savedByName: snap.savedByName });
 }
 
 type Role = 'superadmin' | 'admin' | 'coach' | 'consultant';
@@ -610,6 +622,7 @@ function TeamStatsApp({ userId, userEmail, role, onSignOut, needsReauth, onReaut
   const [upcomingError, setUpcomingError] = useState('');
   const [showPastConfirm, setShowPastConfirm] = useState(false);
   const [showLockedInfo, setShowLockedInfo] = useState(false);
+  const [showStatsReload, setShowStatsReload] = useState(false);   // superadmin : rechargement des statistiques depuis un PDF
   const [showAccount, setShowAccount] = useState(false);
   const [reinforcements, setReinforcements] = useState<Player[]>([]);   // joueuses d'autres équipes ajoutées à la feuille de match
   const [showReinforcements, setShowReinforcements] = useState(false);
@@ -1354,13 +1367,48 @@ function TeamStatsApp({ userId, userEmail, role, onSignOut, needsReauth, onReaut
     if (demoRef.current) return;   // match de démonstration : enregistrement impossible
     if (saveStatus === 'saving') return;
     let ffbbId = matchConfig.ffbbMatchId.trim();
+    // Pas de numéro FFBB : est-ce en fait un match OFFICIEL du calendrier (même équipe, même jour) ? Si oui on l'enregistre
+    // sur ce match (et « ID FFBB Match » se remplit) au lieu d'en faire un match amical.
+    let official: { id: string; opponent: string; homeAway: 'DOMICILE' | 'EXTERIEUR' } | null = null;
+    if (!ffbbId) {
+      const ourTeam = savedTeams.find(t => t.id === selectedTeamId) || savedTeams.find(t => t.name === matchConfig.teamHome);
+      const pick = pickOfficialMatch(
+        upcomingMatches,
+        matchConfig.matchDate,
+        u => { const t = findOurTeamForUpcoming(u); return ourTeam && t ? t.id === ourTeam.id : sameCategory(matchConfig.teamHome, [u.category, u.our_team_name, u.division_label]); },
+        matchConfig.teamAway
+      );
+      if (pick) {
+        const u = pick.row;
+        const id = lockKey(u.ffbb_rencontre_id);
+        const label = `${new Date(u.match_date).toLocaleDateString('fr-FR')} contre ${u.opponent || 'l’adversaire du calendrier'} (n° ${id})`;
+        // Adversaire saisi différent de celui du calendrier : on demande avant de rattacher le match au calendrier.
+        if (pick.sure || window.confirm(`Aucun numéro FFBB n'est renseigné, mais le calendrier a un match officiel de cette équipe le même jour : ${label}.\n\nOK : l'enregistrer sur ce match officiel.\nAnnuler : l'enregistrer comme match amical.`)) {
+          const ha = String(u.home_away || '').toLowerCase();
+          official = { id, opponent: String(u.opponent || '').trim() || matchConfig.teamAway, homeAway: ha.startsWith('ext') ? 'EXTERIEUR' : ha.startsWith('dom') ? 'DOMICILE' : homeAway };
+          ffbbId = id;
+          setMatchConfig(prev => ({ ...prev, ffbbMatchId: id, teamAway: official!.opponent }));
+          setMatchType('OFFICIEL');
+          setHomeAway(official.homeAway);
+          setFfbbLookupStatus('found');
+          setSyncMessage(`Match officiel reconnu d'après le calendrier : ${label}. Numéro FFBB ajouté, enregistrement sur ce match.`);
+          setTimeout(() => setSyncMessage(''), 10000);
+        }
+      }
+    }
     if (!ffbbId) {
       ffbbId = `AMICAL-${Date.now()}`;
       setMatchConfig(prev => ({ ...prev, ffbbMatchId: ffbbId }));
     }
     // Cadenas : quelqu'un a-t-il repris la saisie (ou la tient-il en ce moment) ? Sinon on enregistre comme avant.
     if (!(await checkLockBeforeSave(ffbbId))) return;
-    await runSave(buildSnapshot(ffbbId));
+    const snap = buildSnapshot(ffbbId);
+    if (official) {
+      // Les états ci-dessus ne sont pris en compte qu'au prochain affichage : on les applique aussi à l'instantané enregistré.
+      snap.matchConfig = { ...snap.matchConfig, ffbbMatchId: ffbbId, teamAway: official.opponent };
+      snap.homeAway = official.homeAway;
+    }
+    await runSave(snap);
   };
 
   // Conflit d'enregistrement : mémorise sur l'envoi en attente qu'un autre a enregistré entre-temps (il n'est plus réessayé tout seul).
@@ -2972,6 +3020,14 @@ function TeamStatsApp({ userId, userEmail, role, onSignOut, needsReauth, onReaut
             </div>
 
             <button onClick={handleApplyMatchConfig} className="w-full bg-amber-600 hover:bg-amber-500 text-white font-bold py-3.5 rounded-xl shadow-lg transition">Démarrer / Mettre à jour le match</button>
+
+            {role === 'superadmin' && !demo && (
+              <div className="rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/5 p-3 space-y-2">
+                <p className="text-[10px] font-black uppercase tracking-wide text-fuchsia-300">Outils superadmin</p>
+                <button onClick={() => setShowStatsReload(true)} className="w-full bg-fuchsia-700 hover:bg-fuchsia-600 text-white font-bold py-2.5 rounded-xl text-sm transition">📥 Rechargement de statistiques (PDF)</button>
+                <p className="text-[11px] text-slate-400 leading-snug">Si un match a mal été enregistré, réécrit ses statistiques en base à partir du PDF « Statistiques des joueuses » (vue Match complet). Remplacement après confirmation écrite.</p>
+              </div>
+            )}
           </div>
         )}
 
@@ -3102,6 +3158,18 @@ function TeamStatsApp({ userId, userEmail, role, onSignOut, needsReauth, onReaut
               <button onClick={() => setShowLockedInfo(false)} className="w-full bg-amber-600 hover:bg-amber-500 text-white font-bold py-2.5 rounded-xl text-sm transition">Compris</button>
             </div>
           </div>
+        )}
+
+        {showStatsReload && role === 'superadmin' && (
+          <StatsReload
+            savedTeams={savedTeams}
+            existingMatches={existingMatches}
+            upcomingMatches={upcomingMatches}
+            savedByName={savedByLabel}
+            onWrite={a => writeMatchRows({ matchRow: a.matchRow, eventRows: a.eventRows, totalRows: a.totalRows, periodRows: a.periodRows, force: a.force, savedByName: a.savedByName })}
+            onClose={() => setShowStatsReload(false)}
+            onDone={() => { void fetchPickerData(); }}
+          />
         )}
 
         {saveConflict && (
